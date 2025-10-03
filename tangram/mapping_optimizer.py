@@ -9,7 +9,9 @@ At the end, the learned mapping matrix M and the learned filter F are returned.
 import numpy as np
 import logging
 import torch
+import torch.nn as nn
 from torch.nn.functional import softmax, cosine_similarity
+from torch.nn.parallel import DataParallel
 
 class Mapper:
     """
@@ -40,6 +42,7 @@ class Mapper:
         lambda_ct_islands=0,
         spatial_weights=None,
         device="cpu",
+        device_ids=None,
         adata_map=None,
         random_state=None,
     ):
@@ -74,11 +77,23 @@ class Mapper:
             neighborhood_filter (ndarray): Optional. Neighborhood filter used for cell type island preservation, shape = (number_spots, number_spots).
             ct_encode(ndarray): Optional. One-hot encoding of cell types used for cell type island preservation, shape = (number_cells, number_celltypes).
             device (str or torch.device): Optional. Device is 'cpu'.
+            device_ids (list): Optional. List of GPU device IDs for multi-GPU training. If None, uses single device. Default is None.
             adata_map (scanpy.AnnData): Optional. Mapping initial condition (for resuming previous mappings). Default is None.
             random_state (int): Optional. pass an int to reproduce training. Default is None.
         """
         self.device = device
+        self.device_ids = device_ids
+        self.multi_gpu = device_ids is not None and len(device_ids) > 1
         self.random_state = random_state
+
+        # Setup multi-GPU if specified
+        if self.multi_gpu:
+            if not torch.cuda.is_available():
+                raise RuntimeError("CUDA is not available for multi-GPU training")
+            available_gpus = torch.cuda.device_count()
+            if max(device_ids) >= available_gpus:
+                raise RuntimeError(f"Requested GPU {max(device_ids)} but only {available_gpus} available")
+            logging.info(f"Multi-GPU training enabled on devices: {device_ids}")
 
         self.S = torch.tensor(S, device=device, dtype=torch.float32)
         self.G = torch.tensor(G, device=device, dtype=torch.float32)
@@ -379,13 +394,30 @@ class Mapper:
         val_keys = ["val_total_loss", "val_gene_sim", "val_sp_sparsity_weighted_sim", "val_entropy"]
         training_history = {key: [] for key in keys + val_keys}
 
-        for t in range(num_epochs):
-            if print_each is None or t % print_each != 0:
-                run_loss = self._loss_fn(verbose=False)
-            else:
-                run_loss = self._loss_fn(verbose=True)
+        # Setup multi-GPU loss computation if enabled
+        multi_gpu_loss = None
+        if self.multi_gpu:
+            multi_gpu_loss = DataParallel(MultiGPULossWrapper(self), device_ids=self.device_ids)
+            logging.info(f"Using multi-GPU training with {len(self.device_ids)} GPUs")
 
-            loss = run_loss[0]
+        for t in range(num_epochs):
+            if self.multi_gpu:
+                # Use multi-GPU loss computation
+                if print_each is None or t % print_each != 0:
+                    loss = multi_gpu_loss()
+                    # Get detailed loss components for logging
+                    with torch.no_grad():
+                        run_loss = self._loss_fn(verbose=False)
+                else:
+                    loss = multi_gpu_loss()
+                    run_loss = self._loss_fn(verbose=True)
+            else:
+                # Standard single-GPU computation
+                if print_each is None or t % print_each != 0:
+                    run_loss = self._loss_fn(verbose=False)
+                else:
+                    run_loss = self._loss_fn(verbose=True)
+                loss = run_loss[0]
 
             training_history[keys[0]].append(run_loss[0].clone().detach().cpu().numpy())
             for i in range(1,len(keys)):
@@ -427,6 +459,7 @@ class MapperConstrained:
         lambda_f_reg=1,
         target_count=None,
         device="cpu",
+        device_ids=None,
         adata_map=None,
         random_state=None,
     ):
@@ -450,9 +483,22 @@ class MapperConstrained:
             target_count (int): Optional. The number of cells to be filtered. If None, this number defaults to the number of
                                 voxels inferred by the matrix 'G'. Default is None.
             device (str or torch.device): Optional. Device is 'cpu'.
+            device_ids (list): Optional. List of GPU device IDs for multi-GPU training. If None, uses single device. Default is None.
             adata_map (scanpy.AnnData): Optional. Mapping initial condition (for resuming previous mappings). Default is None.
             random_state (int): Optional. pass an int to reproduce training. Default is None.
         """
+        self.device_ids = device_ids
+        self.multi_gpu = device_ids is not None and len(device_ids) > 1
+
+        # Setup multi-GPU if specified
+        if self.multi_gpu:
+            if not torch.cuda.is_available():
+                raise RuntimeError("CUDA is not available for multi-GPU training")
+            available_gpus = torch.cuda.device_count()
+            if max(device_ids) >= available_gpus:
+                raise RuntimeError(f"Requested GPU {max(device_ids)} but only {available_gpus} available")
+            logging.info(f"Multi-GPU training enabled on devices: {device_ids}")
+
         self.S = torch.tensor(S, device=device, dtype=torch.float32)
         self.G = torch.tensor(G, device=device, dtype=torch.float32)
 
@@ -618,13 +664,30 @@ class MapperConstrained:
         values = [[] for i in range(len(keys))]
         training_history = {key: value for key, value in zip(keys, values)}
 
-        for t in range(num_epochs):
-            if print_each is None or t % print_each != 0:
-                run_loss = self._loss_fn(verbose=False)
-            else:
-                run_loss = self._loss_fn(verbose=True)
+        # Setup multi-GPU loss computation if enabled
+        multi_gpu_loss = None
+        if self.multi_gpu:
+            multi_gpu_loss = DataParallel(MultiGPULossWrapper(self), device_ids=self.device_ids)
+            logging.info(f"Using multi-GPU training with {len(self.device_ids)} GPUs")
 
-            loss = run_loss[0]
+        for t in range(num_epochs):
+            if self.multi_gpu:
+                # Use multi-GPU loss computation
+                if print_each is None or t % print_each != 0:
+                    loss = multi_gpu_loss()
+                    # Get detailed loss components for logging
+                    with torch.no_grad():
+                        run_loss = self._loss_fn(verbose=False)
+                else:
+                    loss = multi_gpu_loss()
+                    run_loss = self._loss_fn(verbose=True)
+            else:
+                # Standard single-GPU computation
+                if print_each is None or t % print_each != 0:
+                    run_loss = self._loss_fn(verbose=False)
+                else:
+                    run_loss = self._loss_fn(verbose=True)
+                loss = run_loss[0]
 
             for i in range(len(keys)):
                 training_history[keys[i]].append(str(run_loss[i]))
@@ -637,3 +700,20 @@ class MapperConstrained:
             output = softmax(self.M, dim=1).cpu().numpy()
             F_out = torch.sigmoid(self.F).cpu().numpy()
             return output, F_out, training_history
+
+
+class MultiGPULossWrapper(nn.Module):
+    """
+    Wrapper class to make Tangram loss function compatible with DataParallel.
+    This allows the loss computation to be distributed across multiple GPUs.
+    """
+    def __init__(self, mapper):
+        super().__init__()
+        self.mapper = mapper
+
+    def forward(self, dummy_input=None):
+        """
+        Forward pass for DataParallel compatibility.
+        The dummy_input is ignored - we use the mapper's internal state.
+        """
+        return self.mapper._loss_fn(verbose=False)[0]

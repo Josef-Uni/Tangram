@@ -145,6 +145,7 @@ def map_cells_to_space(
     cluster_label=None,
     mode="cells",
     device="cpu",
+    device_ids=None,
     learning_rate=0.1,
     num_epochs=1000,
     scale=True,
@@ -176,6 +177,7 @@ def map_cells_to_space(
         cluster_label (str): Optional. Field in `adata_sc.obs` used for aggregating single cell data. Only valid for `mode=clusters`.
         mode (str): Optional. Tangram mapping mode. Currently supported: 'cell', 'clusters', 'constrained'. Default is 'cell'.
         device (string or torch.device): Optional. Default is 'cpu'.
+        device_ids (list): Optional. List of GPU device IDs for multi-GPU training. If None, uses single device. Default is None.
         learning_rate (float): Optional. Learning rate for the optimizer. Default is 0.1.
         num_epochs (int): Optional. Number of epochs. Default is 1000.
         scale (bool): Optional. Whether weight input single cell data by the number of cells in each cluster, only valid when cluster_label is not None. Default is True.
@@ -353,7 +355,7 @@ def map_cells_to_space(
             )
         )
         mapper = mo.Mapper(
-            S=S, G=G, d=d, device=device, random_state=random_state, **hyperparameters,
+            S=S, G=G, d=d, device=device, device_ids=device_ids, random_state=random_state, **hyperparameters,
         )
 
         # TODO `train` should return the loss function
@@ -381,7 +383,7 @@ def map_cells_to_space(
         )
 
         mapper = mo.MapperConstrained(
-            S=S, G=G, d=d, device=device, random_state=random_state, **hyperparameters,
+            S=S, G=G, d=d, device=device, device_ids=device_ids, random_state=random_state, **hyperparameters,
         )
 
         mapping_matrix, F_out, training_history = mapper.train(
